@@ -30,6 +30,15 @@ namespace MangaUnhost.Hosts
 
         public ComicInfo LoadUri(Uri Uri)
         {
+            if (Uri.Host.EndsWith("comix.to", StringComparison.OrdinalIgnoreCase))
+            {
+                var builder = new UriBuilder(Uri)
+                {
+                    Host = Regex.Replace(Uri.Host, @"comix\.to$", "comix.li", RegexOptions.IgnoreCase)
+                };
+                Uri = builder.Uri;
+            }
+
             CurrentUrl = Uri;
             MangaHid = Regex.Match(Uri.AbsolutePath, @"/title/([^/-]+)").Groups[1].Value;
 
@@ -81,13 +90,16 @@ namespace MangaUnhost.Hosts
 
             if (string.IsNullOrWhiteSpace(coverUrl))
             {
-                var coverNode = doc.SelectSingleNode("//img[contains(@src, 'static.comix.to')]");
+                var coverNode = doc.SelectSingleNode("//img[contains(@src, 'static.comix.to') or contains(@src, '/images/covers/')]");
                 coverUrl = coverNode != null ? coverNode.GetAttributeValue("src", "") : "";
             }
 
             byte[] cover = null;
             if (!string.IsNullOrEmpty(coverUrl))
+            {
+                coverUrl = new Uri(CurrentUrl, coverUrl).AbsoluteUri;
                 cover = coverUrl.TryDownload(Referer: Uri.AbsoluteUri, UserAgent: browser.GetUserAgent(), Cookie: browser.GetCookies().ToContainer());
+            }
 
             return new ComicInfo
             {
@@ -189,7 +201,7 @@ namespace MangaUnhost.Hosts
                         continue;
                     }
                 }
-                yield return url.TryDownload(Referer: ChapterMap[ID], UserAgent: browser.GetUserAgent(), Cookie: browser.GetCookies().ToContainer());
+                yield return url.TryDownload(Referer: null, UserAgent: browser.GetUserAgent());
             }
         }
 
@@ -239,18 +251,16 @@ namespace MangaUnhost.Hosts
                         let pageNum = pageNumberOf(pageContainer);
                         if (pageNum !== -1 && pageNum in pagesDict) return true;
 
-                        let img = pageContainer.querySelector('img');
+                        let img = pageContainer.querySelector('img.rpage-page__img') || pageContainer.querySelector('img');
                         if (img) {
                             let src = img.src || img.getAttribute('data-src') || img.getAttribute('data-lazy-src');
                             if (src && src.startsWith('http') &&
-                                !src.includes('avatar') &&
-                                !src.includes('logo') &&
-                                !src.includes('favicon') &&
                                 !src.includes('@280') &&
                                 !src.includes('comix.to/assets') &&
-                                !src.includes('google.com') &&
-                                !src.includes('cloudflare') &&
-                                !src.includes('static.comix.to')) {
+                                !src.includes('comix.li/assets') &&
+                                !src.includes('static.comix.to') &&
+                                !src.includes('static.comix.li') &&
+                                !src.includes('/images/covers/')) {
 
                                 if (pageNum === -1) {
                                     let alt = img.getAttribute('alt') || '';
@@ -314,9 +324,17 @@ namespace MangaUnhost.Hosts
                         }
                     }
 
+                    let missingInfo = allPages
+                        .filter(p => {
+                            let n = pageNumberOf(p);
+                            return n === -1 || !(n in pagesDict);
+                        })
+                        .slice(0, 10)
+                        .map(p => ({ page: pageNumberOf(p), html: p.outerHTML.slice(0, 200) }));
+
                     let sortedKeys = Object.keys(pagesDict).map(Number).sort((a,b) => a - b);
                     let finalUrls = sortedKeys.map(k => pagesDict[k]).concat(unknownPages);
-                    return JSON.stringify({ pages: finalUrls, total: total });
+                    return JSON.stringify({ pages: finalUrls, total: total, missing: missingInfo });
                 })();
             ";
 
@@ -327,17 +345,19 @@ namespace MangaUnhost.Hosts
 
             var result = new List<string>();
             int expectedTotal = 0;
+            string missingInfo = "";
             if (!string.IsNullOrEmpty(resultJson) && resultJson != "null")
             {
                 var parsed = JObject.Parse(resultJson);
                 expectedTotal = parsed["total"]?.Value<int>() ?? 0;
+                missingInfo = parsed["missing"]?.ToString(Newtonsoft.Json.Formatting.None) ?? "";
 
                 foreach (var img in (JArray)parsed["pages"])
                     result.Add(img.ToString());
             }
 
             if (expectedTotal > 0 && result.Count < expectedTotal)
-                throw new Exception($"Failed to load all chapter pages from Comix.to. Expected {expectedTotal}, got {result.Count}.");
+                throw new Exception($"Failed to load all chapter pages from Comix.to. Expected {expectedTotal}, got {result.Count}. Missing: {missingInfo}");
 
             return PagesMap[ID] = result;
         }
@@ -362,12 +382,12 @@ namespace MangaUnhost.Hosts
 
         public bool IsValidPage(string HTML, Uri URL)
         {
-            return IsValidUri(URL) && HTML.Contains("comix.to");
+            return IsValidUri(URL) && (HTML.Contains("comix.to") || HTML.Contains("comix.li") || HTML.Contains("id=\"initial-data\""));
         }
 
         public bool IsValidUri(Uri Uri)
         {
-            return Uri.Host.Contains("comix.to") && Uri.AbsolutePath.Contains("/title/");
+            return (Uri.Host.Contains("comix.to") || Uri.Host.Contains("comix.li")) && Uri.AbsolutePath.Contains("/title/");
         }
 
         public NovelChapter DownloadChapter(int ID)
